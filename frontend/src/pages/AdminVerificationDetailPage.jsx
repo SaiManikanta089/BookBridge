@@ -3,9 +3,11 @@ import { Link, useParams } from 'react-router-dom';
 import {
   ArrowLeft,
   CheckCircle2,
+  ExternalLink,
   FileWarning,
   History,
   Loader2,
+  RefreshCw,
   ShieldCheck,
   XCircle,
 } from 'lucide-react';
@@ -25,6 +27,11 @@ export default function AdminVerificationDetailPage() {
   const [acting, setActing] = useState('');
   const [error, setError] = useState('');
   const [success, setSuccess] = useState('');
+  const [docBlobUrl, setDocBlobUrl] = useState('');
+  const [docBlobMime, setDocBlobMime] = useState('');
+  const [docLoading, setDocLoading] = useState(false);
+  const [docError, setDocError] = useState('');
+  const [docReloadTick, setDocReloadTick] = useState(0);
 
   const loadDetail = useCallback(async () => {
     setLoading(true);
@@ -93,6 +100,60 @@ export default function AdminVerificationDetailPage() {
   const activeDocUrl = getPrivateDocumentUrl(
     `/api/admin/verifications/${encodeURIComponent(id)}/document?kind=${isSupporting ? 'supporting' : 'primary'}`
   );
+
+  const hasDetail = Boolean(detail);
+
+  // Fetch private document with credentials into a same-origin blob URL so PDFs
+  // and images always render inside the Admin Dashboard across origins and strict
+  // browser framing/cookie policies (while showing real loading/error states).
+  useEffect(() => {
+    if (!hasDetail) return undefined;
+    const controller = new AbortController();
+    let createdUrl = '';
+
+    setDocLoading(true);
+    setDocError('');
+    setDocBlobUrl('');
+    setDocBlobMime('');
+
+    fetch(activeDocUrl, {
+      credentials: 'include',
+      signal: controller.signal,
+    })
+      .then(async (res) => {
+        if (!res.ok) {
+          const contentType = res.headers.get('content-type') || '';
+          let msg = `Unable to load document (HTTP ${res.status}).`;
+          if (contentType.includes('application/json')) {
+            const payload = await res.json().catch(() => null);
+            if (payload?.error) msg = payload.error;
+          }
+          throw new Error(msg);
+        }
+        const blob = await res.blob();
+        createdUrl = URL.createObjectURL(blob);
+        setDocBlobUrl(createdUrl);
+        setDocBlobMime(blob.type || activeMime || '');
+      })
+      .catch((err) => {
+        if (err.name === 'AbortError') return;
+        setDocError(err.message || 'Unable to load verification document.');
+      })
+      .finally(() => {
+        if (!controller.signal.aborted) {
+          setDocLoading(false);
+        }
+      });
+
+    return () => {
+      controller.abort();
+      if (createdUrl) {
+        URL.revokeObjectURL(createdUrl);
+      }
+    };
+  }, [hasDetail, activeDocUrl, activeMime, docReloadTick]);
+
+  const effectiveMime = docBlobMime || activeMime;
 
   return (
     <div className="min-h-screen bg-slate-50 flex flex-col">
@@ -287,48 +348,78 @@ export default function AdminVerificationDetailPage() {
                       </p>
                     </div>
 
-                    {detail.hasSupportingDocument && (
-                      <div className="inline-flex rounded-lg bg-slate-100 p-0.5 text-xs font-semibold">
-                        <button
-                          type="button"
-                          onClick={() => setDocKind('primary')}
-                          className={`px-3 py-1 rounded-md cursor-pointer ${
-                            docKind === 'primary'
-                              ? 'bg-white text-slate-900 shadow-2xs'
-                              : 'text-slate-600'
-                          }`}
+                    <div className="flex items-center gap-2">
+                      {docBlobUrl && (
+                        <a
+                          href={docBlobUrl}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-xs font-semibold text-slate-700 hover:bg-slate-50 transition-colors"
                         >
-                          ID Card
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => setDocKind('supporting')}
-                          className={`px-3 py-1 rounded-md cursor-pointer ${
-                            docKind === 'supporting'
-                              ? 'bg-white text-slate-900 shadow-2xs'
-                              : 'text-slate-600'
-                          }`}
-                        >
-                          Supporting
-                        </button>
-                      </div>
-                    )}
+                          <ExternalLink className="h-3.5 w-3.5" aria-hidden="true" />
+                          Open
+                        </a>
+                      )}
+                      {detail.hasSupportingDocument && (
+                        <div className="inline-flex rounded-lg bg-slate-100 p-0.5 text-xs font-semibold">
+                          <button
+                            type="button"
+                            onClick={() => setDocKind('primary')}
+                            className={`px-3 py-1 rounded-md cursor-pointer ${
+                              docKind === 'primary'
+                                ? 'bg-white text-slate-900 shadow-2xs'
+                                : 'text-slate-600'
+                            }`}
+                          >
+                            ID Card
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setDocKind('supporting')}
+                            className={`px-3 py-1 rounded-md cursor-pointer ${
+                              docKind === 'supporting'
+                                ? 'bg-white text-slate-900 shadow-2xs'
+                                : 'text-slate-600'
+                            }`}
+                          >
+                            Supporting
+                          </button>
+                        </div>
+                      )}
+                    </div>
                   </div>
 
                   <div className="rounded-xl border border-slate-200 bg-slate-100 overflow-hidden min-h-[360px] flex items-center justify-center">
-                    {activeMime === 'application/pdf' ? (
+                    {docLoading ? (
+                      <div className="flex items-center gap-2 text-sm text-slate-600 py-16">
+                        <Loader2 className="h-5 w-5 animate-spin text-indigo-600" aria-hidden="true" />
+                        Loading private document…
+                      </div>
+                    ) : docError ? (
+                      <div className="p-6 text-center space-y-3">
+                        <p className="text-sm font-medium text-rose-700">{docError}</p>
+                        <button
+                          type="button"
+                          onClick={() => setDocReloadTick((n) => n + 1)}
+                          className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 cursor-pointer"
+                        >
+                          <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />
+                          Retry preview
+                        </button>
+                      </div>
+                    ) : docBlobUrl && effectiveMime === 'application/pdf' ? (
                       <iframe
-                        src={activeDocUrl}
+                        src={docBlobUrl}
                         title="Student Verification PDF"
                         className="w-full h-[520px] bg-white"
                       />
-                    ) : (
+                    ) : docBlobUrl ? (
                       <img
-                        src={activeDocUrl}
+                        src={docBlobUrl}
                         alt={`Submitted ID document for ${detail.fullName}`}
                         className="w-full max-h-[520px] object-contain bg-white"
                       />
-                    )}
+                    ) : null}
                   </div>
                 </section>
 

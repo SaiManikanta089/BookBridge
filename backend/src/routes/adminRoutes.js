@@ -307,6 +307,17 @@ export function createAdminRouter({
         )
         .catch(() => {});
 
+      // Allow the configured BookBridge frontend origin(s) to embed private PDFs/images
+      // inline in the authenticated Admin Dashboard instead of Helmet blocking them
+      // with X-Frame-Options: SAMEORIGIN / frame-ancestors 'self'.
+      const allowedFrameOrigins = String(config.frontendOrigin || '')
+        .split(',')
+        .map((origin) => origin.trim())
+        .filter((origin) => /^https?:\/\//i.test(origin));
+      const frameAncestors = ["'self'", ...allowedFrameOrigins].join(' ');
+      res.removeHeader('X-Frame-Options');
+      res.setHeader('Content-Security-Policy', `frame-ancestors ${frameAncestors}`);
+
       res.setHeader('Content-Type', mimeType || 'application/octet-stream');
       res.setHeader(
         'Content-Disposition',

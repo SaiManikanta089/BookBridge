@@ -262,15 +262,44 @@ describe('Supabase Private Storage Integration', () => {
     assert.equal(ownerPreview.headers['x-content-type-options'], 'nosniff');
     assert.ok(ownerPreview.headers['cache-control'].includes('no-store'));
 
-    // SUPER_ADMIN preview works and records DOCUMENT_VIEWED audit log
+    // SUPER_ADMIN preview works, allows configured frontend origin framing (PDFs), and records DOCUMENT_VIEWED audit log
     const adminPreview = await superAdmin.get(`/api/admin/verifications/${verificationId}/document`);
     assert.equal(adminPreview.status, 200);
     assert.equal(adminPreview.headers['content-type'], 'image/png');
+    assert.equal(adminPreview.headers['x-frame-options'], undefined);
+    assert.equal(
+      adminPreview.headers['content-security-policy'],
+      "frame-ancestors 'self' http://localhost:5173"
+    );
     assert.ok(adminPreview.headers['cache-control'].includes('no-store'));
 
     const logsRes = await superAdmin.get('/api/admin/verification-audit-logs');
     assert.equal(logsRes.status, 200);
     assert.ok(logsRes.body.logs.some((l) => l.action === 'DOCUMENT_VIEWED'));
+  });
+
+  it('serves uploaded PDF ID cards inline with cross-origin frame-ancestors allowed only for configured frontend origins', async () => {
+    const validPdf = Buffer.from('%PDF-1.4\n1 0 obj << /Type /Catalog >> endobj\n%%EOF\n');
+    const student = await seedAndLogin({ name: 'Pdf Student', email: 'pdf.25.csm@anits.edu.in', role: 'STUDENT' });
+    const admin = await seedAndLogin({ name: 'Pdf Admin', email: 'pdfadmin@anits.edu.in', role: 'ADMIN' });
+
+    const submitRes = await student
+      .post('/api/student-verification/submit')
+      .field('studentIdNumber', 'ANITS-PDF-001')
+      .field('consentAccepted', 'true')
+      .attach('idDocument', validPdf, { filename: 'idcard.pdf', contentType: 'application/pdf' });
+    assert.equal(submitRes.status, 201);
+    const verificationId = submitRes.body.verification.id;
+
+    const preview = await admin.get(`/api/admin/verifications/${verificationId}/document?kind=primary`);
+    assert.equal(preview.status, 200);
+    assert.equal(preview.headers['content-type'], 'application/pdf');
+    assert.match(preview.headers['content-disposition'], /^inline;/);
+    assert.equal(preview.headers['x-frame-options'], undefined);
+    assert.equal(
+      preview.headers['content-security-policy'],
+      "frame-ancestors 'self' http://localhost:5173"
+    );
   });
 
   it('does NOT mark upload successful or create DB record when Supabase upload fails', async () => {
