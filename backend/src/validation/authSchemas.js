@@ -1,6 +1,14 @@
 import { z } from 'zod';
 import { env } from '../config/env.js';
-import { isAllowedCollegeEmail, isValidEmailFormat, normalizeEmail } from '../utils/emailParser.js';
+import {
+  STUDENT_NAME_ERROR,
+  isAllowedCollegeEmail,
+  isValidEmailFormat,
+  isValidStudentName,
+  normalizeEmail,
+  normalizeStudentName,
+  parseAnitsStudentEmail,
+} from '../utils/emailParser.js';
 
 export function buildCollegeEmailSchema(allowedDomain = env.allowedEmailDomain) {
   return z
@@ -27,32 +35,41 @@ export function buildRegisterSchema(config = env) {
   return z
     .object({
       fullName: z
-        .string({ required_error: 'Full name is required.' })
-        .trim()
-        .min(2, 'Full name must be at least 2 characters.')
-        .max(150, 'Full name must be at most 150 characters.'),
-      email: buildCollegeEmailSchema(config.allowedEmailDomain),
-      department: z
-        .string({ required_error: 'Department is required.' })
-        .trim()
-        .min(2, 'Department code must be at least 2 characters.')
-        .max(100, 'Department must be at most 100 characters.')
-        .transform((val) => val.toUpperCase())
-        .refine(
-          (val) =>
-            allowedDepts.length === 0 || allowedDepts.includes(val),
-          {
-            message: `Department must be one of the configured department codes: ${allowedDepts.join(', ')}.`,
+        .string({ required_error: STUDENT_NAME_ERROR })
+        .transform((val) => normalizeStudentName(val))
+        .refine((val) => isValidStudentName(val), {
+          message: STUDENT_NAME_ERROR,
+        }),
+      email: buildCollegeEmailSchema(config.allowedEmailDomain).superRefine(
+        (val, ctx) => {
+          const parsed = parseAnitsStudentEmail(
+            val,
+            config.allowedEmailDomain,
+            allowedDepts
+          );
+          if (!parsed.valid) {
+            ctx.addIssue({
+              code: z.ZodIssueCode.custom,
+              message: parsed.error,
+            });
           }
-        ),
+        }
+      ),
+      department: z
+        .string()
+        .trim()
+        .max(100, 'Department must be at most 100 characters.')
+        .optional()
+        .transform((val) => (val ? val.toUpperCase() : '')),
       admissionYear: z.coerce
         .number({ invalid_type_error: 'Admission year must be a valid 4-digit year.' })
         .int('Admission year must be a whole number.')
-        .min(2000, 'Admission year must be 2000 or later.')
+        .min(2001, 'Admission year must be 2001 or later.')
         .max(
           currentYear + 1,
           `Admission year cannot be later than ${currentYear + 1}.`
-        ),
+        )
+        .optional(),
       password: z
         .string({ required_error: 'Password is required.' })
         .min(8, 'Password must be at least 8 characters long.')
@@ -68,6 +85,20 @@ export function buildRegisterSchema(config = env) {
     .refine((data) => data.password === data.confirmPassword, {
       message: 'Passwords do not match.',
       path: ['confirmPassword'],
+    })
+    .transform((data) => {
+      // Authoritatively derive department & admission year from validated ANITS email suffix
+      // so clients cannot tamper with extracted values in the request body.
+      const parsed = parseAnitsStudentEmail(
+        data.email,
+        config.allowedEmailDomain,
+        allowedDepts
+      );
+      return {
+        ...data,
+        department: parsed.valid ? parsed.department : data.department,
+        admissionYear: parsed.valid ? parsed.admissionYear : data.admissionYear,
+      };
     });
 }
 

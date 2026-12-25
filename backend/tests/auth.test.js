@@ -4,7 +4,13 @@ import crypto from 'node:crypto';
 import request from 'supertest';
 import { newDb } from 'pg-mem';
 import { createApp } from '../src/app.js';
-import { parseAnitsEmailMetadata } from '../src/utils/emailParser.js';
+import {
+  STUDENT_NAME_ERROR,
+  isValidEmailNamePart,
+  isValidStudentName,
+  parseAnitsEmailMetadata,
+  parseAnitsStudentEmail,
+} from '../src/utils/emailParser.js';
 
 /**
  * Automated integration tests for BookBridge Phase 1 Authentication & OTP.
@@ -136,14 +142,63 @@ const TEST_CONFIG = {
 };
 
 describe('ANITS email suffix parser', () => {
-  it('extracts admission year and department from standard suffix', () => {
+  it('extracts student name, admission year, and department from standard suffix', () => {
     const meta = parseAnitsEmailMetadata('koradasaimanikanta.25.csm@anits.edu.in');
-    assert.deepEqual(meta, { admissionYear: 2025, department: 'CSM', detected: true });
+    assert.deepEqual(meta, {
+      studentName: 'koradasaimanikanta',
+      admissionYear: 2025,
+      department: 'CSM',
+      departmentName: 'Computer Science and Engineering (AI & ML)',
+      detected: true,
+      error: null,
+    });
   });
 
-  it('handles non-standard @anits.edu.in emails gracefully without throwing', () => {
-    const meta = parseAnitsEmailMetadata('student@anits.edu.in');
-    assert.deepEqual(meta, { admissionYear: null, department: null, detected: false });
+  it('supports all officially recognized ANITS department codes and aliases', () => {
+    const cases = [
+      ['student.25.cse@anits.edu.in', 'CSE'],
+      ['student.25.csm@anits.edu.in', 'CSM'],
+      ['student.25.csd@anits.edu.in', 'CSD'],
+      ['student.25.csc@anits.edu.in', 'CSC'],
+      ['student.25.aids@anits.edu.in', 'AIDS'],
+      ['student.25.ece@anits.edu.in', 'ECE'],
+      ['student.25.eee@anits.edu.in', 'EEE'],
+      ['student.25.it@anits.edu.in', 'IT'],
+      ['student.25.mech@anits.edu.in', 'MECH'],
+      ['student.25.mec@anits.edu.in', 'MECH'],
+      ['student.25.civil@anits.edu.in', 'CIVIL'],
+      ['student.25.civ@anits.edu.in', 'CIVIL'],
+      ['student.25.che@anits.edu.in', 'CHE'],
+    ];
+
+    for (const [email, expectedDept] of cases) {
+      const parsed = parseAnitsStudentEmail(email);
+      assert.equal(parsed.valid, true, `Expected valid ANITS email: ${email}`);
+      assert.equal(parsed.department, expectedDept, `Unexpected dept for ${email}`);
+      assert.equal(parsed.admissionYear, 2025);
+      assert.equal(parsed.studentName, 'student');
+    }
+  });
+
+  it('rejects non-standard, malformed, or unrecognized ANITS email suffixes', () => {
+    const invalidEmails = [
+      'student@anits.edu.in',
+      'student.csm@anits.edu.in',
+      'student.2025.csm@anits.edu.in',
+      'student.25.xyz@anits.edu.in',
+      'student.99.csm@anits.edu.in',
+      'student.00.csm@anits.edu.in',
+      '12345.25.csm@anits.edu.in',
+      'a.25.csm@anits.edu.in',
+    ];
+
+    for (const email of invalidEmails) {
+      const meta = parseAnitsEmailMetadata(email);
+      assert.equal(meta.detected, false, `Expected detected=false for ${email}`);
+      assert.equal(meta.admissionYear, null);
+      assert.equal(meta.department, null);
+      assert.ok(typeof meta.error === 'string' && meta.error.length > 0);
+    }
   });
 
   it('rejects non-ANITS domains', () => {
@@ -151,6 +206,45 @@ describe('ANITS email suffix parser', () => {
     assert.equal(meta.detected, false);
     assert.equal(meta.admissionYear, null);
     assert.equal(meta.department, null);
+  });
+
+  it('validates student names strictly (allows spaces, hyphens, apostrophes, initials; rejects dots/digits/symbols)', () => {
+    for (const valid of [
+      'Korada Sai Manikanta',
+      '  Mary-Jane Watson  ',
+      "O'Brien Connor",
+      'K. Sai Manikanta',
+      'S. K.',
+      'José García',
+      'సాయి మణికంఠ',
+    ]) {
+      assert.equal(isValidStudentName(valid), true, `Expected valid name: "${valid}"`);
+    }
+
+    for (const invalid of [
+      '',
+      '   ',
+      '.',
+      '...',
+      '---',
+      "'''",
+      '12345',
+      'Sai123',
+      'Korada_Sai',
+      '@#$%',
+      '..Sai',
+      'Sai..Manikanta',
+      'A',
+    ]) {
+      assert.equal(isValidStudentName(invalid), false, `Expected invalid name: "${invalid}"`);
+    }
+  });
+
+  it('validates name portion extracted from ANITS college email', () => {
+    assert.equal(isValidEmailNamePart('koradasaimanikanta.25.csm@anits.edu.in'), true);
+    assert.equal(isValidEmailNamePart('john.doe.25.cse@anits.edu.in'), true);
+    assert.equal(isValidEmailNamePart('12345.25.csm@anits.edu.in'), false);
+    assert.equal(isValidEmailNamePart('99999@anits.edu.in'), false);
   });
 });
 
@@ -497,5 +591,88 @@ describe('BookBridge Phase 1 Auth & OTP API', () => {
       )
     ).rows[0].cnt;
     assert.equal(activeOtps, 0);
+  });
+
+  it('16. rejects invalid student names and numeric-only email name segments via backend API without creating accounts', async () => {
+    for (const badName of ['.', '...', '   ', '12345', '---', '@#$%', 'Sai123', 'John_Doe', '..Sai', 'A']) {
+      const res = await request(app)
+        .post('/api/auth/register')
+        .send({ ...validStudent, fullName: badName });
+      assert.equal(res.status, 400, `Expected 400 for fullName="${badName}"`);
+      assert.equal(res.body.code, 'VALIDATION_ERROR');
+      assert.equal(res.body.fieldErrors.fullName, STUDENT_NAME_ERROR);
+    }
+
+    const badEmailNameRes = await request(app)
+      .post('/api/auth/register')
+      .send({ ...validStudent, email: '12345.25.csm@anits.edu.in' });
+    assert.equal(badEmailNameRes.status, 400);
+    assert.equal(badEmailNameRes.body.fieldErrors.email, STUDENT_NAME_ERROR);
+
+    const userCount = (await db.query('SELECT COUNT(*)::int AS cnt FROM users')).rows[0].cnt;
+    assert.equal(userCount, 0);
+    assert.equal(sentEmails.length, 0);
+  });
+
+  it('17. accepts valid punctuated/spaced names and trims surrounding whitespace before storing', async () => {
+    const res = await request(app)
+      .post('/api/auth/register')
+      .send({
+        ...validStudent,
+        fullName: "  K. Mary-Jane O'Brien  ",
+      });
+    assert.equal(res.status, 201);
+    const stored = (await db.query('SELECT full_name FROM users WHERE email = $1', [validStudent.email])).rows[0];
+    assert.equal(stored.full_name, "K. Mary-Jane O'Brien");
+  });
+
+  it('18. overrides tampered department and admissionYear with email-extracted values and rejects malformed/unrecognized suffixes', async () => {
+    const tampered = await request(app)
+      .post('/api/auth/register')
+      .send({
+        ...validStudent,
+        department: 'ECE',
+        admissionYear: 2021,
+      });
+    assert.equal(tampered.status, 201);
+    const stored = (
+      await db.query('SELECT department, admission_year FROM users WHERE email = $1', [validStudent.email])
+    ).rows[0];
+    assert.equal(stored.department, 'CSM');
+    assert.equal(stored.admission_year, 2025);
+
+    for (const badEmail of [
+      'student@anits.edu.in',
+      'student.csm@anits.edu.in',
+      'student.2025.csm@anits.edu.in',
+      'student.25.xyz@anits.edu.in',
+      'student.99.csm@anits.edu.in',
+      'student.00.csm@anits.edu.in',
+    ]) {
+      const res = await request(app)
+        .post('/api/auth/register')
+        .send({ ...validStudent, email: badEmail });
+      assert.equal(res.status, 400, `Expected 400 for malformed/unrecognized email ${badEmail}`);
+      assert.equal(res.body.code, 'VALIDATION_ERROR');
+      assert.ok(res.body.fieldErrors.email, `Expected email error for ${badEmail}`);
+    }
+  });
+
+  it('19. still allows existing accounts with legacy non-suffix @anits.edu.in emails to log in', async () => {
+    const { hashPassword } = await import('../src/utils/crypto.js');
+    const hash = await hashPassword('LegacyPass!2025');
+    await db.query(
+      `INSERT INTO users (full_name, email, password_hash, department, admission_year, email_verified, account_status)
+       VALUES ($1, $2, $3, $4, $5, TRUE, 'ACTIVE')`,
+      ['Legacy Student', 'legacy@anits.edu.in', hash, 'CSE', 2023]
+    );
+
+    const loginRes = await request(app)
+      .post('/api/auth/login')
+      .send({ email: 'legacy@anits.edu.in', password: 'LegacyPass!2025' });
+    assert.equal(loginRes.status, 200);
+    assert.equal(loginRes.body.user.email, 'legacy@anits.edu.in');
+    assert.equal(loginRes.body.user.department, 'CSE');
+    assert.equal(loginRes.body.user.admissionYear, 2023);
   });
 });

@@ -1,7 +1,41 @@
+import { resolveAnitsDepartment } from './anitsDepartments.js';
+
 const DEFAULT_ALLOWED_DOMAIN = 'anits.edu.in';
 const EMAIL_FORMAT_REGEX =
   /^[a-z0-9](?:[a-z0-9._+-]{0,62}[a-z0-9])?@[a-z0-9-]+(?:\.[a-z0-9-]+)+$/i;
-const ANITS_SUFFIX_REGEX = /^([a-z0-9][a-z0-9._+-]*)\.(\d{2})\.([a-z0-9]{2,10})$/i;
+const ANITS_STUDENT_EMAIL_REGEX =
+  /^([a-z0-9][a-z0-9._'-]*)\.(\d{2})\.([a-z]{2,10})$/i;
+
+export const STUDENT_NAME_ERROR = 'Please enter a valid student name.';
+
+const ALLOWED_NAME_CHARS_REGEX = /^[\p{L}\p{M} .'’\-]+$/u;
+const HAS_LETTER_REGEX = /\p{L}/u;
+const VALID_NAME_BOUNDARIES_REGEX = /^\p{L}[\p{L}\p{M} .'’\-]*[\p{L}.]$/u;
+const REPEATED_PUNCTUATION_REGEX = /[.'’\-]{2,}/u;
+
+export function normalizeStudentName(raw) {
+  if (typeof raw !== 'string') return '';
+  return raw.trim();
+}
+
+export function isValidStudentName(raw) {
+  const name = normalizeStudentName(raw);
+  if (name.length < 2 || name.length > 150) return false;
+  if (!HAS_LETTER_REGEX.test(name)) return false;
+  if (!ALLOWED_NAME_CHARS_REGEX.test(name)) return false;
+  if (!VALID_NAME_BOUNDARIES_REGEX.test(name)) return false;
+  if (REPEATED_PUNCTUATION_REGEX.test(name)) return false;
+  return true;
+}
+
+export function isValidEmailNamePart(raw, allowedDomain = DEFAULT_ALLOWED_DOMAIN) {
+  const email = normalizeEmail(raw);
+  if (!isAllowedCollegeEmail(email, allowedDomain)) return false;
+  const [localPart] = email.split('@');
+  const match = localPart.match(ANITS_STUDENT_EMAIL_REGEX);
+  if (!match) return HAS_LETTER_REGEX.test(localPart);
+  return HAS_LETTER_REGEX.test(match[1]);
+}
 
 export function normalizeEmail(raw) {
   return typeof raw === 'string' ? raw.trim().toLowerCase() : '';
@@ -22,30 +56,90 @@ export function isAllowedCollegeEmail(raw, allowedDomain = DEFAULT_ALLOWED_DOMAI
   return domain === allowedDomain.toLowerCase();
 }
 
-export function parseAnitsEmailMetadata(raw, allowedDomain = DEFAULT_ALLOWED_DOMAIN) {
+export function parseAnitsStudentEmail(
+  raw,
+  allowedDomain = DEFAULT_ALLOWED_DOMAIN,
+  extraDepartmentCodes = []
+) {
   const email = normalizeEmail(raw);
+  if (!email) {
+    return { valid: false, error: 'College email address is required.' };
+  }
+  if (!isValidEmailFormat(email)) {
+    return { valid: false, error: 'Please enter a valid email address.' };
+  }
   if (!isAllowedCollegeEmail(email, allowedDomain)) {
-    return { admissionYear: null, department: null, detected: false };
+    return {
+      valid: false,
+      error: `Only official @${allowedDomain} college email addresses are allowed.`,
+    };
   }
 
   const [localPart] = email.split('@');
-  const match = localPart.match(ANITS_SUFFIX_REGEX);
+  const match = localPart.match(ANITS_STUDENT_EMAIL_REGEX);
   if (!match) {
-    return { admissionYear: null, department: null, detected: false };
+    return {
+      valid: false,
+      error: `Use your official ANITS student email format: name.yy.dept@${allowedDomain} (e.g. koradasaimanikanta.25.csm@${allowedDomain}).`,
+    };
+  }
+
+  const rawNamePart = match[1];
+  if (!HAS_LETTER_REGEX.test(rawNamePart) || rawNamePart.length < 2) {
+    return { valid: false, error: STUDENT_NAME_ERROR };
   }
 
   const fullYear = 2000 + Number.parseInt(match[2], 10);
   const maxYear = new Date().getFullYear() + 1;
-  const department = match[3].toUpperCase();
-
-  if (fullYear < 2000 || fullYear > maxYear) {
-    return { admissionYear: null, department, detected: false };
-  }
-  if (/^\d+$/.test(department)) {
-    return { admissionYear: fullYear, department: null, detected: false };
+  if (fullYear < 2001 || fullYear > maxYear) {
+    return {
+      valid: false,
+      error: `Unrecognized admission year in email (${match[2]}). Expected 01–${String(maxYear % 100).padStart(2, '0')}.`,
+    };
   }
 
-  return { admissionYear: fullYear, department, detected: true };
+  const deptInfo = resolveAnitsDepartment(match[3], extraDepartmentCodes);
+  if (!deptInfo) {
+    return {
+      valid: false,
+      error: `Unrecognized ANITS department code "${match[3].toUpperCase()}" in email address.`,
+    };
+  }
+
+  return {
+    valid: true,
+    email,
+    studentName: rawNamePart,
+    admissionYear: fullYear,
+    department: deptInfo.code,
+    departmentName: deptInfo.name,
+  };
+}
+
+export function parseAnitsEmailMetadata(
+  raw,
+  allowedDomain = DEFAULT_ALLOWED_DOMAIN,
+  extraDepartmentCodes = []
+) {
+  const parsed = parseAnitsStudentEmail(raw, allowedDomain, extraDepartmentCodes);
+  if (!parsed.valid) {
+    return {
+      studentName: null,
+      admissionYear: null,
+      department: null,
+      departmentName: null,
+      detected: false,
+      error: parsed.error,
+    };
+  }
+  return {
+    studentName: parsed.studentName,
+    admissionYear: parsed.admissionYear,
+    department: parsed.department,
+    departmentName: parsed.departmentName,
+    detected: true,
+    error: null,
+  };
 }
 
 export function evaluatePasswordRules(password = '') {

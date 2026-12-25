@@ -174,7 +174,11 @@ export function createAuthRouter({
         });
       }
 
-      const detectedMeta = parseAnitsEmailMetadata(email, config.allowedEmailDomain);
+      const detectedMeta = parseAnitsEmailMetadata(
+        email,
+        config.allowedEmailDomain,
+        config.departmentCodes
+      );
 
       return res.status(201).json({
         message:

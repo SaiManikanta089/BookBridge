@@ -5,7 +5,10 @@ import {
   Check,
   GraduationCap,
   Loader2,
+  Lock,
   Mail,
+  Pencil,
+  ShieldCheck,
   Sparkles,
   User,
 } from 'lucide-react';
@@ -15,21 +18,28 @@ import { PasswordField, TextField } from '../components/FormField.jsx';
 import { useAuth } from '../context/AuthContext.jsx';
 import { api } from '../lib/api.js';
 import {
+  STUDENT_NAME_ERROR,
   evaluatePasswordRules,
-  isAllowedCollegeEmail,
-  isValidEmailFormat,
-  normalizeEmail,
-  parseAnitsEmailMetadata,
+  isValidStudentName,
+  normalizeStudentName,
+  parseAnitsStudentEmail,
 } from '../lib/emailParser.js';
 
 const PENDING_VERIFICATION_KEY = 'bookbridge_pending_verification';
+
+const EMPTY_DETECTED = {
+  valid: false,
+  studentName: '',
+  department: '',
+  departmentName: '',
+  admissionYear: '',
+};
 
 export default function RegisterPage() {
   const navigate = useNavigate();
   const { config } = useAuth();
   const allowedDomain = config.allowedDomain || 'anits.edu.in';
   const configuredDepts = config.departmentCodes || [];
-  const maxYear = new Date().getFullYear() + 1;
 
   const [form, setForm] = useState({
     fullName: '',
@@ -39,7 +49,8 @@ export default function RegisterPage() {
     password: '',
     confirmPassword: '',
   });
-  const [detected, setDetected] = useState({ department: false, admissionYear: false });
+  const [detected, setDetected] = useState(EMPTY_DETECTED);
+  const [nameEditable, setNameEditable] = useState(false);
   const [touched, setTouched] = useState({});
   const [serverErrors, setServerErrors] = useState({});
   const [formError, setFormError] = useState('');
@@ -50,33 +61,26 @@ export default function RegisterPage() {
 
   function validateField(name, value, nextForm = form) {
     switch (name) {
-      case 'fullName':
-        if (!value.trim()) return 'Full name is required.';
-        if (value.trim().length < 2) return 'Enter at least 2 characters.';
-        return '';
       case 'email': {
-        const clean = normalizeEmail(value);
-        if (!clean) return 'College email address is required.';
-        if (!isValidEmailFormat(clean)) return 'Enter a valid email address.';
-        if (!isAllowedCollegeEmail(clean, allowedDomain)) {
-          return `Only official @${allowedDomain} email addresses are allowed.`;
+        const parsed = parseAnitsStudentEmail(value, allowedDomain, configuredDepts);
+        return parsed.valid ? '' : parsed.error;
+      }
+      case 'fullName': {
+        if (!value && !detected.valid) {
+          return 'Enter your official ANITS college email above to auto-fill your name.';
         }
+        if (!isValidStudentName(value)) return STUDENT_NAME_ERROR;
         return '';
       }
       case 'department': {
-        const clean = value.trim().toUpperCase();
-        if (!clean) return 'Department code is required.';
-        if (clean.length < 2) return 'Enter a valid department code.';
-        if (configuredDepts.length > 0 && !configuredDepts.includes(clean)) {
-          return `Select a configured department code: ${configuredDepts.join(', ')}.`;
+        if (!value) {
+          return 'Auto-filled from your ANITS college email.';
         }
         return '';
       }
       case 'admissionYear': {
-        if (!String(value).trim()) return 'Admission year is required.';
-        const yr = Number(value);
-        if (!Number.isInteger(yr) || yr < 2000 || yr > maxYear) {
-          return `Enter a valid 4-digit year between 2000 and ${maxYear}.`;
+        if (!String(value).trim()) {
+          return 'Auto-filled from your ANITS college email.';
         }
         return '';
       }
@@ -107,40 +111,48 @@ export default function RegisterPage() {
     setServerErrors((prev) => ({ ...prev, [name]: undefined }));
 
     if (name === 'email') {
-      const meta = parseAnitsEmailMetadata(value, allowedDomain);
-      setForm((prev) => {
-        const next = { ...prev, email: value };
-        const nextDetected = { ...detected };
+      const parsed = parseAnitsStudentEmail(value, allowedDomain, configuredDepts);
+      setServerErrors((prev) => ({
+        ...prev,
+        email: undefined,
+        fullName: undefined,
+        department: undefined,
+        admissionYear: undefined,
+      }));
 
-        if (meta.detected) {
-          // Auto-fill when empty or previously auto-detected so user edits are respected
-          if (!prev.department || detected.department) {
-            next.department = meta.department;
-            nextDetected.department = true;
-          }
-          if (!prev.admissionYear || detected.admissionYear) {
-            next.admissionYear = String(meta.admissionYear);
-            nextDetected.admissionYear = true;
-          }
-          setDetected(nextDetected);
-        } else if (detected.department || detected.admissionYear) {
-          setDetected({ department: false, admissionYear: false });
-        }
-
-        return next;
-      });
+      if (parsed.valid) {
+        setDetected({
+          valid: true,
+          studentName: parsed.studentName,
+          department: parsed.department,
+          departmentName: parsed.departmentName,
+          admissionYear: String(parsed.admissionYear),
+        });
+        setNameEditable(false);
+        setForm((prev) => ({
+          ...prev,
+          email: value,
+          fullName: parsed.studentName,
+          department: parsed.department,
+          admissionYear: String(parsed.admissionYear),
+        }));
+      } else {
+        setDetected(EMPTY_DETECTED);
+        setNameEditable(false);
+        setForm((prev) => ({
+          ...prev,
+          email: value,
+          fullName: '',
+          department: '',
+          admissionYear: '',
+        }));
+      }
       return;
     }
 
-    if (name === 'department') {
-      setDetected((prev) => ({ ...prev, department: false }));
-      setForm((prev) => ({ ...prev, department: value.toUpperCase() }));
-      return;
-    }
-
-    if (name === 'admissionYear') {
-      setDetected((prev) => ({ ...prev, admissionYear: false }));
-      setForm((prev) => ({ ...prev, admissionYear: value }));
+    if (name === 'fullName') {
+      if (!nameEditable) return;
+      setForm((prev) => ({ ...prev, fullName: value }));
       return;
     }
 
@@ -157,9 +169,11 @@ export default function RegisterPage() {
     setFormError('');
     setServerErrors({});
 
-    const fields = ['fullName', 'email', 'department', 'admissionYear', 'password', 'confirmPassword'];
+    const parsedEmail = parseAnitsStudentEmail(form.email, allowedDomain, configuredDepts);
+    const fields = ['email', 'fullName', 'department', 'admissionYear', 'password', 'confirmPassword'];
     const allTouched = {};
     let firstInvalidId = null;
+
     for (const key of fields) {
       allTouched[key] = true;
       const err = validateField(key, form[key]);
@@ -169,6 +183,11 @@ export default function RegisterPage() {
     }
     setTouched(allTouched);
 
+    if (!parsedEmail.valid) {
+      document.getElementById('email')?.focus();
+      return;
+    }
+
     if (firstInvalidId) {
       document.getElementById(firstInvalidId)?.focus();
       return;
@@ -177,10 +196,10 @@ export default function RegisterPage() {
     setSubmitting(true);
     try {
       const payload = {
-        fullName: form.fullName.trim(),
-        email: normalizeEmail(form.email),
-        department: form.department.trim().toUpperCase(),
-        admissionYear: Number(form.admissionYear),
+        fullName: normalizeStudentName(form.fullName || parsedEmail.studentName),
+        email: parsedEmail.email,
+        department: parsedEmail.department,
+        admissionYear: parsedEmail.admissionYear,
         password: form.password,
         confirmPassword: form.confirmPassword,
       };
@@ -208,10 +227,17 @@ export default function RegisterPage() {
     }
   }
 
+  const autoFilledBadge = (
+    <span className="inline-flex items-center gap-1 rounded-full bg-indigo-50 px-2 py-0.5 text-[11px] font-medium text-indigo-700">
+      <Lock className="h-2.5 w-2.5" aria-hidden="true" />
+      Auto-filled
+    </span>
+  );
+
   return (
     <AuthLayout
       heading="Create your student account"
-      subheading={`Register exclusively with your official @${allowedDomain} college email address.`}
+      subheading={`Enter your official @${allowedDomain} college email to automatically fill your student details.`}
       stepIndicator={
         <div className="flex items-center gap-2 text-xs font-semibold text-indigo-700" aria-label="Step 1 of 2: Account details">
           <span className="inline-flex h-5 w-5 items-center justify-center rounded-full bg-indigo-600 text-white text-[11px]">
@@ -236,7 +262,7 @@ export default function RegisterPage() {
     >
       {config.smtpConfigured === false && (
         <Alert variant="warning" title="Email delivery not configured" className="mb-5">
-          SMTP credentials are not yet set in <code>backend/.env</code>. Registration requires a configured SMTP server to send your 6-digit verification code.
+          Email delivery credentials are not yet configured on the server. Registration requires an active email service to send your 6-digit verification code.
         </Alert>
       )}
 
@@ -248,21 +274,6 @@ export default function RegisterPage() {
 
       <form onSubmit={handleSubmit} method="POST" noValidate className="space-y-4">
         <TextField
-          id="fullName"
-          name="fullName"
-          label="Full name"
-          required
-          autoComplete="name"
-          enterKeyHint="next"
-          placeholder="e.g. Korada Sai Manikanta"
-          value={form.fullName}
-          onChange={handleChange}
-          onBlur={handleBlur}
-          error={getFieldError('fullName')}
-          leftIcon={User}
-        />
-
-        <TextField
           id="email"
           name="email"
           type="email"
@@ -273,8 +284,8 @@ export default function RegisterPage() {
           autoCorrect="off"
           autoCapitalize="none"
           enterKeyHint="next"
-          hint={`Must end with @${allowedDomain} (personal Gmail/Yahoo/Outlook emails are rejected).`}
-          placeholder={`name.25.csm@${allowedDomain}`}
+          hint={`Format: name.yy.dept@${allowedDomain} (e.g. koradasaimanikanta.25.csm@${allowedDomain}). Personal emails are rejected.`}
+          placeholder={`koradasaimanikanta.25.csm@${allowedDomain}`}
           value={form.email}
           onChange={handleChange}
           onBlur={handleBlur}
@@ -282,15 +293,67 @@ export default function RegisterPage() {
           leftIcon={Mail}
         />
 
-        {(detected.department || detected.admissionYear) && (
-          <div className="flex items-start gap-2.5 rounded-xl bg-indigo-50/80 border border-indigo-100 px-3.5 py-2.5 text-xs text-indigo-900">
-            <Sparkles className="h-4 w-4 text-indigo-600 shrink-0 mt-0.5" aria-hidden="true" />
-            <span>
-              Detected from your email: <strong>{form.department}</strong> &middot;{' '}
-              <strong>{form.admissionYear}</strong>. Please confirm or edit these fields below.
-            </span>
+        {detected.valid && (
+          <div className="rounded-xl bg-indigo-50/80 border border-indigo-100 px-3.5 py-3 text-xs text-indigo-950 space-y-1.5">
+            <div className="flex items-start gap-2">
+              <Sparkles className="h-4 w-4 text-indigo-600 shrink-0 mt-0.5" aria-hidden="true" />
+              <div className="space-y-0.5">
+                <p className="font-semibold text-indigo-900">
+                  Details extracted from your ANITS email
+                </p>
+                <p className="text-indigo-800">
+                  Name: <strong>{detected.studentName}</strong> &middot; Department:{' '}
+                  <strong>{detected.department}</strong> &middot; Admission year:{' '}
+                  <strong>{detected.admissionYear}</strong>
+                </p>
+              </div>
+            </div>
+            <p className="flex items-start gap-1.5 text-[11px] text-slate-600 pl-6">
+              <ShieldCheck className="h-3.5 w-3.5 text-slate-500 shrink-0 mt-0.5" aria-hidden="true" />
+              <span>
+                Extracted details are provisional only and locked to prevent accidental edits. Manual admin ID verification remains authoritative.
+              </span>
+            </p>
           </div>
         )}
+
+        <TextField
+          id="fullName"
+          name="fullName"
+          label="Student name"
+          required
+          autoComplete="name"
+          enterKeyHint="next"
+          placeholder={`Auto-filled from your @${allowedDomain} email`}
+          value={form.fullName}
+          onChange={handleChange}
+          onBlur={handleBlur}
+          readOnly={!nameEditable}
+          error={getFieldError('fullName')}
+          leftIcon={User}
+          hint={
+            detected.valid && !nameEditable
+              ? 'Read-only to match your email. Click Edit only if you need spacing or capitalization to match your ID card.'
+              : undefined
+          }
+          rightBadge={
+            detected.valid ? (
+              <div className="flex items-center gap-1.5">
+                {!nameEditable && autoFilledBadge}
+                <button
+                  type="button"
+                  onClick={() => setNameEditable((prev) => !prev)}
+                  className="inline-flex items-center gap-1 rounded-full border border-slate-200 bg-white px-2 py-0.5 text-[11px] font-medium text-slate-700 hover:bg-slate-50 hover:border-slate-300 transition-colors cursor-pointer"
+                >
+                  <Pencil className="h-2.5 w-2.5" aria-hidden="true" />
+                  {nameEditable ? 'Lock' : 'Edit'}
+                </button>
+              </div>
+            ) : (
+              autoFilledBadge
+            )
+          }
+        />
 
         <TextField
           id="collegeName"
@@ -308,65 +371,20 @@ export default function RegisterPage() {
         />
 
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-          {configuredDepts.length > 0 ? (
-            <div>
-              <div className="flex items-center justify-between gap-2 mb-1">
-                <label htmlFor="department" className="block text-sm font-medium text-slate-800">
-                  Department<span className="text-rose-500 ml-0.5" aria-hidden="true">*</span>
-                </label>
-                {detected.department && (
-                  <span className="text-[11px] font-medium text-indigo-600">Detected</span>
-                )}
-              </div>
-              <select
-                id="department"
-                name="department"
-                value={form.department}
-                onChange={handleChange}
-                onBlur={handleBlur}
-                required
-                aria-invalid={getFieldError('department') ? 'true' : 'false'}
-                className={`w-full min-h-[48px] rounded-xl border bg-white px-3.5 py-2.5 text-slate-900 transition-colors shadow-2xs
-                  ${getFieldError('department')
-                    ? 'border-rose-400 bg-rose-50/40 focus:border-rose-500 focus:ring-2 focus:ring-rose-500/15 focus:outline-none'
-                    : 'border-slate-300 hover:border-slate-400 focus:border-indigo-600 focus:ring-2 focus:ring-indigo-600/15 focus:outline-none'
-                  }`}
-              >
-                <option value="">Select department</option>
-                {configuredDepts.map((code) => (
-                  <option key={code} value={code}>
-                    {code}
-                  </option>
-                ))}
-              </select>
-              {getFieldError('department') && (
-                <p className="mt-1.5 text-[13px] font-medium text-rose-600">
-                  {getFieldError('department')}
-                </p>
-              )}
-            </div>
-          ) : (
-            <TextField
-              id="department"
-              name="department"
-              label="Department code"
-              required
-              autoCapitalize="characters"
-              spellCheck={false}
-              enterKeyHint="next"
-              placeholder="e.g. CSM"
-              maxLength={100}
-              value={form.department}
-              onChange={handleChange}
-              onBlur={handleBlur}
-              error={getFieldError('department')}
-              rightBadge={
-                detected.department && (
-                  <span className="text-[11px] font-medium text-indigo-600">Auto-filled</span>
-                )
-              }
-            />
-          )}
+          <TextField
+            id="department"
+            name="department"
+            label="Department"
+            required
+            readOnly
+            placeholder="Auto-filled (e.g. CSM)"
+            value={form.department}
+            onChange={() => {}}
+            onBlur={handleBlur}
+            error={getFieldError('department')}
+            hint={detected.departmentName || undefined}
+            rightBadge={autoFilledBadge}
+          />
 
           <TextField
             id="admissionYear"
@@ -375,21 +393,14 @@ export default function RegisterPage() {
             inputMode="numeric"
             label="Admission year"
             required
-            enterKeyHint="next"
-            placeholder="e.g. 2025"
+            readOnly
+            placeholder="Auto-filled (e.g. 2025)"
             maxLength={4}
             value={form.admissionYear}
-            onChange={(e) => {
-              const digits = e.target.value.replace(/\D/g, '').slice(0, 4);
-              handleChange({ target: { name: 'admissionYear', value: digits } });
-            }}
+            onChange={() => {}}
             onBlur={handleBlur}
             error={getFieldError('admissionYear')}
-            rightBadge={
-              detected.admissionYear && (
-                <span className="text-[11px] font-medium text-indigo-600">Auto-filled</span>
-              )
-            }
+            rightBadge={autoFilledBadge}
           />
         </div>
 
