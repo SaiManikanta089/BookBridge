@@ -270,6 +270,7 @@ export function createBookRouter({
           const saved = await storageService.save({
             buffer: req.file.buffer,
             extension: validation.extension,
+            mimeType: validation.mimeType,
             folder: 'books',
           });
           savedCoverKey = saved.storageKey;
@@ -392,6 +393,7 @@ export function createBookRouter({
           const saved = await storageService.save({
             buffer: req.file.buffer,
             extension: validation.extension,
+            mimeType: validation.mimeType,
             folder: 'books',
           });
           savedCoverKey = saved.storageKey;

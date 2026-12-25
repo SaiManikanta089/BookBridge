@@ -72,6 +72,10 @@ export function createApp({
 
     const smtpConfigured = emailService.isConfigured();
     const storageConfigured = storageService.isConfigured();
+    const storageConfigStatus =
+      typeof storageService.getConfigStatus === 'function'
+        ? storageService.getConfigStatus()
+        : undefined;
     const status = dbStatus === 'connected' ? 'ok' : 'degraded';
 
     res.status(status === 'ok' ? 200 : 503).json({
@@ -81,6 +85,7 @@ export function createApp({
       smtpConfigured,
       storageDriver: storageService.driverName,
       storageConfigured,
+      ...(!storageConfigured && storageConfigStatus ? { storageConfigStatus } : {}),
       allowedDomain: config.allowedEmailDomain,
     });
   });

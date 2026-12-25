@@ -275,6 +275,7 @@ export function createStudentVerificationRouter({
         const savedPrimary = await storageService.save({
           buffer: primaryFile.buffer,
           extension: primaryValidation.extension,
+          mimeType: primaryValidation.mimeType,
         });
         savedKeys.push(savedPrimary.storageKey);
 
@@ -283,6 +284,7 @@ export function createStudentVerificationRouter({
           savedSupporting = await storageService.save({
             buffer: supportingFile.buffer,
             extension: supportingValidation.extension,
+            mimeType: supportingValidation.mimeType,
           });
           savedKeys.push(savedSupporting.storageKey);
         }
@@ -479,6 +481,7 @@ export function createStudentVerificationRouter({
         const savedPrimary = await storageService.save({
           buffer: primaryFile.buffer,
           extension: primaryValidation.extension,
+          mimeType: primaryValidation.mimeType,
         });
         savedKeys.push(savedPrimary.storageKey);
 
@@ -487,6 +490,7 @@ export function createStudentVerificationRouter({
           savedSupporting = await storageService.save({
             buffer: supportingFile.buffer,
             extension: supportingValidation.extension,
+            mimeType: supportingValidation.mimeType,
           });
           savedKeys.push(savedSupporting.storageKey);
         }

@@ -90,7 +90,7 @@ export const env = {
   },
 
   storage: {
-    driver: (process.env.STORAGE_DRIVER || 'local').trim().toLowerCase(),
+    driver: (process.env.STORAGE_DRIVER || '').trim().toLowerCase(),
     localDir: (
       process.env.LOCAL_STORAGE_DIR ||
       path.resolve(__dirname, '../../private-storage')
@@ -100,6 +100,15 @@ export const env = {
       5 * 1024 * 1024
     ),
     retentionDays: parsePositiveInt(process.env.DOCUMENT_RETENTION_DAYS, 365),
+    supabaseUrl: (process.env.SUPABASE_URL || '').trim(),
+    supabaseServiceRoleKey: (
+      process.env.SUPABASE_SERVICE_ROLE_KEY ||
+      process.env.SUPABASE_SECRET_KEY ||
+      ''
+    ).trim(),
+    supabaseBucket: (
+      process.env.SUPABASE_STORAGE_BUCKET || 'student-verifications'
+    ).trim(),
     cloudBucket: (process.env.STORAGE_BUCKET || '').trim(),
     cloudRegion: (process.env.STORAGE_REGION || '').trim(),
     cloudEndpoint: (process.env.STORAGE_ENDPOINT || '').trim(),
@@ -125,6 +134,11 @@ export function getMissingConfigWarnings(config = env) {
   if (!config.smtp.user) warnings.push('SMTP_USER');
   if (!config.smtp.pass) warnings.push('SMTP_PASS');
   if (!config.smtp.fromEmail) warnings.push('SMTP_FROM_EMAIL');
+  if (config.storage.driver === 'supabase') {
+    if (!config.storage.supabaseUrl) warnings.push('SUPABASE_URL');
+    if (!config.storage.supabaseServiceRoleKey) warnings.push('SUPABASE_SERVICE_ROLE_KEY');
+    if (!config.storage.supabaseBucket) warnings.push('SUPABASE_STORAGE_BUCKET');
+  }
   return warnings;
 }
 
