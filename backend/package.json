@@ -11,6 +11,7 @@
     "migrate": "node src/db/migrate.js",
     "check-db": "node src/scripts/checkDb.js",
     "verify-smtp": "node src/scripts/verifySmtp.js",
+    "restore-doc": "node src/scripts/restoreVerificationDocument.js",
     "create-admin": "node src/scripts/createAdmin.js",
     "create-super-admin": "node src/scripts/createAdmin.js --super-admin",
     "test": "node --test tests/*.test.js"

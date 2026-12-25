@@ -85,6 +85,30 @@ export function buildOtpEmailTemplate({ fullName, otp, expiryMinutes, collegeNam
   return { subject, text, html };
 }
 
+export function buildSafeSmtpErrorLog(err, smtpConfig = {}) {
+  const rawHost = String(smtpConfig.host || '');
+  const trimmedHost = rawHost.trim();
+  return {
+    code: err?.code || err?.name || 'UNKNOWN',
+    hostname: err?.hostname || null,
+    syscall: err?.syscall || null,
+    errno: err?.errno ?? null,
+    command: err?.command || null,
+    responseCode: err?.responseCode || null,
+    port: smtpConfig.port || null,
+    secure: Boolean(smtpConfig.secure),
+    hostLength: trimmedHost.length,
+    hostIsExactGmail: trimmedHost === 'smtp.gmail.com',
+    hostHasQuotes: /^['"]|['"]$/.test(trimmedHost),
+    hostHasProtocol: trimmedHost.includes('://'),
+    fromMatchesUser: Boolean(
+      smtpConfig.fromEmail &&
+        smtpConfig.user &&
+        smtpConfig.fromEmail.toLowerCase() === smtpConfig.user.toLowerCase()
+    ),
+  };
+}
+
 export function createEmailService(config = env) {
   let cachedTransporter = null;
 
@@ -144,8 +168,12 @@ export function createEmailService(config = env) {
           html,
         });
       } catch (err) {
-        // Never log the OTP, password, or SMTP credentials
-        console.error('SMTP email delivery failed:', err.code || err.message);
+        // Safe structured diagnostic log: NEVER logs OTP, password, JWT, SMTP_USER, or recipient email
+        console.error(
+          'SMTP email delivery failed:',
+          JSON.stringify(buildSafeSmtpErrorLog(err, config.smtp))
+        );
+
         const deliveryError = new Error(
           'Unable to send verification email right now. Please try again later.'
         );

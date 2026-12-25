@@ -438,4 +438,64 @@ describe('BookBridge Phase 1 Auth & OTP API', () => {
     assert.equal(res.status, 503);
     assert.equal(res.body.code, 'EMAIL_SERVICE_NOT_CONFIGURED');
   });
+
+  it('14. rolls back user and OTP records when SMTP email delivery fails during registration', async () => {
+    const failingApp = createApp({
+      getDb: () => db,
+      emailService: {
+        isConfigured: () => true,
+        async sendOtpEmail() {
+          const err = new Error('Unable to send verification email right now. Please try again later.');
+          err.code = 'EMAIL_DELIVERY_FAILED';
+          err.statusCode = 502;
+          throw err;
+        },
+      },
+      config: TEST_CONFIG,
+      rateLimitEnabled: false,
+    });
+
+    const res = await request(failingApp).post('/api/auth/register').send(validStudent);
+    assert.equal(res.status, 502);
+    assert.equal(res.body.code, 'EMAIL_DELIVERY_FAILED');
+
+    // No orphaned unverified user or OTP row should remain after initial send failure
+    const userCount = (await db.query('SELECT COUNT(*)::int AS cnt FROM users WHERE email = $1', [validStudent.email])).rows[0].cnt;
+    const otpCount = (await db.query('SELECT COUNT(*)::int AS cnt FROM otp_verifications')).rows[0].cnt;
+    assert.equal(userCount, 0);
+    assert.equal(otpCount, 0);
+  });
+
+  it('15. invalidates newly generated OTP if resend email delivery fails', async () => {
+    await request(app).post('/api/auth/register').send(validStudent);
+    await db.query(`UPDATE otp_verifications SET last_sent_at = NOW() - INTERVAL '65 seconds'`);
+
+    const failingResendApp = createApp({
+      getDb: () => db,
+      emailService: {
+        isConfigured: () => true,
+        async sendOtpEmail() {
+          const err = new Error('Unable to send verification email right now. Please try again later.');
+          err.code = 'EMAIL_DELIVERY_FAILED';
+          err.statusCode = 502;
+          throw err;
+        },
+      },
+      config: TEST_CONFIG,
+      rateLimitEnabled: false,
+    });
+
+    const res = await request(failingResendApp)
+      .post('/api/auth/resend-otp')
+      .send({ email: validStudent.email });
+    assert.equal(res.status, 502);
+    assert.equal(res.body.code, 'EMAIL_DELIVERY_FAILED');
+
+    const activeOtps = (
+      await db.query(
+        'SELECT COUNT(*)::int AS cnt FROM otp_verifications WHERE verified_at IS NULL AND invalidated_at IS NULL'
+      )
+    ).rows[0].cnt;
+    assert.equal(activeOtps, 0);
+  });
 });
