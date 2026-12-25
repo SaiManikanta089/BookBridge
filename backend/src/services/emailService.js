@@ -1,5 +1,12 @@
 import nodemailer from 'nodemailer';
-import { env, isSmtpConfigured } from '../config/env.js';
+import {
+  env,
+  isBrevoConfigured,
+  isSmtpConfigured,
+  resolveEmailProvider,
+} from '../config/env.js';
+
+const BREVO_EMAIL_API_URL = 'https://api.brevo.com/v3/smtp/email';
 
 function escapeHtml(str) {
   return String(str)
@@ -109,7 +116,126 @@ export function buildSafeSmtpErrorLog(err, smtpConfig = {}) {
   };
 }
 
-export function createEmailService(config = env) {
+export function buildSafeBrevoErrorLog({ status = null, errorCode = null, err = null, brevoConfig = {} }) {
+  return {
+    provider: 'brevo',
+    status,
+    code: errorCode || err?.code || err?.name || 'UNKNOWN',
+    syscall: err?.syscall || null,
+    errno: err?.errno ?? null,
+    hasApiKey: Boolean(brevoConfig?.apiKey),
+    hasSenderEmail: Boolean(brevoConfig?.senderEmail),
+  };
+}
+
+export function createBrevoEmailService(config = env, { fetchImpl = globalThis.fetch } = {}) {
+  const brevo = config.brevo || {};
+
+  return {
+    providerName: 'brevo',
+    isConfigured: () => isBrevoConfigured(brevo),
+    async verify() {
+      if (!isBrevoConfigured(brevo)) {
+        const error = new Error(
+          'Email verification service is not configured yet. Set BREVO_API_KEY and BREVO_SENDER_EMAIL.'
+        );
+        error.code = 'EMAIL_SERVICE_NOT_CONFIGURED';
+        error.statusCode = 503;
+        throw error;
+      }
+      return true;
+    },
+    async sendOtpEmail({ to, fullName, otp, expiryMinutes = config.otpExpiryMinutes }) {
+      if (!isBrevoConfigured(brevo)) {
+        const error = new Error(
+          'Email verification service is not configured yet. Set BREVO_API_KEY and BREVO_SENDER_EMAIL.'
+        );
+        error.code = 'EMAIL_SERVICE_NOT_CONFIGURED';
+        error.statusCode = 503;
+        throw error;
+      }
+
+      const { subject, text, html } = buildOtpEmailTemplate({
+        fullName,
+        otp,
+        expiryMinutes,
+        collegeName: config.collegeName,
+      });
+
+      const payload = {
+        sender: {
+          name: brevo.senderName || 'BookBridge ANITS',
+          email: brevo.senderEmail,
+        },
+        to: [
+          {
+            email: to,
+            name: fullName || 'Student',
+          },
+        ],
+        subject,
+        htmlContent: html,
+        textContent: text,
+      };
+
+      let response;
+      try {
+        response = await fetchImpl(BREVO_EMAIL_API_URL, {
+          method: 'POST',
+          headers: {
+            'api-key': brevo.apiKey,
+            'Content-Type': 'application/json',
+            Accept: 'application/json',
+          },
+          body: JSON.stringify(payload),
+          signal: AbortSignal.timeout(12_000),
+        });
+      } catch (err) {
+        console.error(
+          'Brevo email delivery failed:',
+          JSON.stringify(buildSafeBrevoErrorLog({ err, brevoConfig: brevo }))
+        );
+        const deliveryError = new Error(
+          'Unable to send verification email right now. Please try again later.'
+        );
+        deliveryError.code = 'EMAIL_DELIVERY_FAILED';
+        deliveryError.statusCode = 502;
+        throw deliveryError;
+      }
+
+      if (!response.ok) {
+        let errorCode = null;
+        try {
+          const errJson = await response.json();
+          if (errJson && typeof errJson.code === 'string') {
+            errorCode = errJson.code;
+          }
+        } catch {
+          // ignore unparseable error bodies — never log raw response bodies
+        }
+
+        console.error(
+          'Brevo email delivery failed:',
+          JSON.stringify(
+            buildSafeBrevoErrorLog({
+              status: response.status,
+              errorCode,
+              brevoConfig: brevo,
+            })
+          )
+        );
+        const deliveryError = new Error(
+          'Unable to send verification email right now. Please try again later.'
+        );
+        deliveryError.code = 'EMAIL_DELIVERY_FAILED';
+        deliveryError.statusCode = 502;
+        throw deliveryError;
+      }
+    },
+  };
+}
+
+export function createSmtpEmailService(config = env) {
   let cachedTransporter = null;
 
   function getTransporter() {
@@ -143,6 +269,7 @@ export function createEmailService(config = env) {
   }
 
   return {
+    providerName: 'smtp',
     isConfigured: () => isSmtpConfigured(config.smtp),
     async verify() {
       const transporter = getTransporter();
@@ -181,6 +308,32 @@ export function createEmailService(config = env) {
         deliveryError.statusCode = 502;
         throw deliveryError;
       }
+    },
+  };
+}
+
+export function createEmailService(config = env, options = {}) {
+  const provider = resolveEmailProvider(config);
+  if (provider === 'brevo') {
+    return createBrevoEmailService(config, options);
+  }
+  if (provider === 'smtp') {
+    return createSmtpEmailService(config);
+  }
+  return {
+    providerName: provider,
+    isConfigured: () => false,
+    async verify() {
+      const error = new Error(`Unsupported email provider: ${provider}`);
+      error.code = 'EMAIL_SERVICE_NOT_CONFIGURED';
+      error.statusCode = 503;
+      throw error;
+    },
+    async sendOtpEmail() {
+      const error = new Error(`Unsupported email provider: ${provider}`);
+      error.code = 'EMAIL_SERVICE_NOT_CONFIGURED';
+      error.statusCode = 503;
+      throw error;
     },
   };
 }

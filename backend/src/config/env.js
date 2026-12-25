@@ -75,6 +75,23 @@ export const env = {
   ).trim(),
   departmentCodes: parseDepartmentCodes(process.env.DEPARTMENT_CODES),
 
+  emailProvider: (process.env.EMAIL_PROVIDER || '').trim().toLowerCase(),
+
+  brevo: {
+    apiKey: (process.env.BREVO_API_KEY || '').trim(),
+    senderEmail: (
+      process.env.BREVO_SENDER_EMAIL ||
+      process.env.SMTP_FROM_EMAIL ||
+      process.env.SMTP_USER ||
+      ''
+    ).trim(),
+    senderName: (
+      process.env.BREVO_SENDER_NAME ||
+      process.env.SMTP_FROM_NAME ||
+      'BookBridge ANITS'
+    ).trim(),
+  },
+
   smtp: {
     host: (process.env.SMTP_HOST || '').trim(),
     port: parsePositiveInt(process.env.SMTP_PORT, 587),
@@ -115,6 +132,28 @@ export const env = {
   },
 };
 
+export function resolveEmailProvider(config = env) {
+  const explicit = (config.emailProvider || '').trim().toLowerCase();
+  if (explicit === 'brevo' || explicit === 'smtp') {
+    return explicit;
+  }
+  if (explicit) {
+    return explicit;
+  }
+  // Always prefer Brevo HTTPS API over raw SMTP in production
+  if (config.isProduction) {
+    return 'brevo';
+  }
+  if (config.brevo?.apiKey) {
+    return 'brevo';
+  }
+  return 'smtp';
+}
+
+export function isBrevoConfigured(brevoConfig = env.brevo) {
+  return Boolean(brevoConfig?.apiKey && brevoConfig?.senderEmail);
+}
+
 export function isSmtpConfigured(smtpConfig = env.smtp) {
   return Boolean(
     smtpConfig.host &&
@@ -130,10 +169,18 @@ export function getMissingConfigWarnings(config = env) {
   if (!config.databaseUrl) warnings.push('DATABASE_URL');
   if (!config.jwtSecret) warnings.push('JWT_SECRET');
   if (!config.otpSecret) warnings.push('OTP_SECRET');
-  if (!config.smtp.host) warnings.push('SMTP_HOST');
-  if (!config.smtp.user) warnings.push('SMTP_USER');
-  if (!config.smtp.pass) warnings.push('SMTP_PASS');
-  if (!config.smtp.fromEmail) warnings.push('SMTP_FROM_EMAIL');
+
+  const provider = resolveEmailProvider(config);
+  if (provider === 'brevo') {
+    if (!config.brevo?.apiKey) warnings.push('BREVO_API_KEY');
+    if (!config.brevo?.senderEmail) warnings.push('BREVO_SENDER_EMAIL');
+  } else {
+    if (!config.smtp.host) warnings.push('SMTP_HOST');
+    if (!config.smtp.user) warnings.push('SMTP_USER');
+    if (!config.smtp.pass) warnings.push('SMTP_PASS');
+    if (!config.smtp.fromEmail) warnings.push('SMTP_FROM_EMAIL');
+  }
+
   if (config.storage.driver === 'supabase') {
     if (!config.storage.supabaseUrl) warnings.push('SUPABASE_URL');
     if (!config.storage.supabaseServiceRoleKey) warnings.push('SUPABASE_SERVICE_ROLE_KEY');
