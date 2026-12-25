@@ -675,4 +675,54 @@ describe('BookBridge Phase 1 Auth & OTP API', () => {
     assert.equal(loginRes.body.user.department, 'CSE');
     assert.equal(loginRes.body.user.admissionYear, 2023);
   });
+
+  it('20. regression: korlaabhiram.25.csm@anits.edu.in parses to korlaabhiram/CSM/2025, overrides CSE/2024, and rejects "...."', async () => {
+    const parsed = parseAnitsStudentEmail('  KorlaAbhiram.25.CSM@ANITS.EDU.IN  ');
+    assert.deepEqual(parsed, {
+      valid: true,
+      email: 'korlaabhiram.25.csm@anits.edu.in',
+      studentName: 'korlaabhiram',
+      admissionYear: 2025,
+      department: 'CSM',
+      departmentName: 'Computer Science and Engineering (AI & ML)',
+    });
+
+    // Reject dots-only full name "...." and spaced dots/symbols/numbers/empty
+    for (const invalidName of ['....', ' . . . . ', '123456', '!@#$%^', '', '   ']) {
+      assert.equal(isValidStudentName(invalidName), false, `Expected invalid name: "${invalidName}"`);
+      const badRes = await request(app).post('/api/auth/register').send({
+        fullName: invalidName,
+        email: 'korlaabhiram.25.csm@anits.edu.in',
+        department: 'CSE',
+        admissionYear: 2024,
+        password: 'StrongPassword!2025',
+        confirmPassword: 'StrongPassword!2025',
+      });
+      assert.equal(badRes.status, 400, `Expected 400 for fullName="${invalidName}"`);
+      assert.equal(badRes.body.code, 'VALIDATION_ERROR');
+      assert.equal(badRes.body.fieldErrors.fullName, STUDENT_NAME_ERROR);
+    }
+
+    // Valid registration overrides stale/spoofed CSE and 2024 with CSM and 2025
+    const okRes = await request(app).post('/api/auth/register').send({
+      fullName: 'korlaabhiram',
+      email: '  KorlaAbhiram.25.CSM@ANITS.EDU.IN  ',
+      department: 'CSE',
+      admissionYear: 2024,
+      password: 'StrongPassword!2025',
+      confirmPassword: 'StrongPassword!2025',
+    });
+    assert.equal(okRes.status, 201);
+    assert.equal(okRes.body.email, 'korlaabhiram.25.csm@anits.edu.in');
+
+    const stored = (
+      await db.query(
+        'SELECT full_name, department, admission_year FROM users WHERE email = $1',
+        ['korlaabhiram.25.csm@anits.edu.in']
+      )
+    ).rows[0];
+    assert.equal(stored.full_name, 'korlaabhiram');
+    assert.equal(stored.department, 'CSM');
+    assert.equal(stored.admission_year, 2025);
+  });
 });
